@@ -1,0 +1,362 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Virtual Card Webhook Idempotency &amp; Spend-Cap Guard | Unofficial Concept for WEX</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; }
+    :root {
+      --bg: #f8fafc; --surface: #ffffff; --subtle: #f1f5f9;
+      --border: #e2e8f0; --border-strong: #cbd5e1;
+      --text: #0f172a; --muted: #475569; --soft: #64748b;
+      --primary: #c8102e; --primary-soft: rgba(200, 16, 46, 0.08);
+      --ok: #059669; --ok-soft: rgba(5, 150, 105, 0.1);
+      --warn: #b45309; --warn-soft: rgba(180, 83, 9, 0.12);
+      --bad: #dc2626; --bad-soft: rgba(220, 38, 38, 0.1);
+    }
+    body {
+      margin: 0; background: var(--bg); color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+      font-size: 14px; line-height: 1.5; -webkit-font-smoothing: antialiased;
+    }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+    .container { max-width: 1120px; margin: 0 auto; padding: 22px 18px 44px; }
+    .note-hero {
+      background: #0f172a; color: #f8fafc; border-left: 4px solid #ef4444;
+      border-radius: 10px; padding: 16px 20px; box-shadow: 0 2px 6px rgba(15, 23, 42, 0.12);
+    }
+    .note-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+    .note-eyebrow { font-size: 11.5px; font-weight: 700; color: #fca5a5; text-transform: uppercase; letter-spacing: 0.05em; }
+    .note-tag { font-size: 12px; color: #cbd5e1; background: rgba(255,255,255,0.08); padding: 2px 10px; border-radius: 999px; }
+    .note-body { margin: 0; font-size: 14px; color: #f1f5f9; line-height: 1.55; }
+    .controls-bar {
+      margin-top: 20px; display: flex; flex-wrap: wrap; align-items: center;
+      justify-content: space-between; gap: 14px;
+    }
+    .title-block h1 { margin: 0; font-size: 20px; font-weight: 700; letter-spacing: -0.02em; }
+    .title-block p { margin: 2px 0 0; font-size: 13px; color: var(--muted); }
+    .controls-right { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    .seg-group { display: inline-flex; background: var(--subtle); padding: 3px; border-radius: 8px; border: 1px solid var(--border); }
+    .seg-btn {
+      border: 0; background: transparent; color: var(--muted); font-size: 12.5px;
+      font-weight: 500; padding: 6px 11px; border-radius: 6px; cursor: pointer; transition: all 150ms ease;
+    }
+    .seg-btn.active { background: var(--surface); color: var(--text); font-weight: 600; box-shadow: 0 1px 2px rgba(15,23,42,0.08); }
+    .btn {
+      border: 1px solid var(--border-strong); background: var(--surface); color: var(--text);
+      font-size: 12.5px; font-weight: 600; padding: 7px 13px; border-radius: 7px; cursor: pointer; transition: all 140ms ease;
+    }
+    .btn:hover { background: var(--subtle); }
+    .btn-primary { background: #0f172a; color: #fff; border-color: #0f172a; }
+    .btn-primary:hover { opacity: 0.9; }
+    .summary-strip { margin-top: 16px; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+    .metric-card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 13px 15px; }
+    .metric-label { font-size: 12px; color: var(--soft); margin-bottom: 4px; }
+    .metric-val { font-size: 18px; font-weight: 700; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .pill { display: inline-flex; align-items: center; font-size: 11.5px; font-weight: 600; padding: 2px 9px; border-radius: 999px; white-space: nowrap; }
+    .pill-ok { background: var(--ok-soft); color: var(--ok); }
+    .pill-warn { background: var(--warn-soft); color: var(--warn); }
+    .pill-bad { background: var(--bad-soft); color: var(--bad); }
+    .pill-info { background: rgba(37,99,235,0.1); color: #1d4ed8; }
+    .grid-main { margin-top: 16px; display: grid; grid-template-columns: 1.15fr 1fr; gap: 16px; align-items: start; }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
+    .card-head {
+      padding: 11px 16px; border-bottom: 1px solid var(--border);
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      background: var(--subtle); font-weight: 600; font-size: 13px;
+    }
+    .table-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th { text-align: left; font-size: 11.5px; color: var(--soft); font-weight: 600; padding: 9px 12px; border-bottom: 1px solid var(--border); background: #fafbfc; }
+    td { padding: 10px 12px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+    tr.vcn-row { cursor: pointer; transition: background 140ms ease; }
+    tr.vcn-row:hover { background: #f8fafc; }
+    tr.vcn-row.selected { background: var(--primary-soft); }
+    .trace-body { padding: 16px; }
+    .kv-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-bottom: 14px; }
+    .kv-box { background: var(--subtle); border: 1px solid var(--border); border-radius: 8px; padding: 9px 11px; }
+    .kv-k { font-size: 11px; color: var(--soft); text-transform: uppercase; letter-spacing: 0.04em; }
+    .kv-v { font-size: 12.5px; font-weight: 600; margin-top: 2px; word-break: break-word; }
+    .event-list { display: flex; flex-direction: column; gap: 8px; }
+    .event-card {
+      border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px;
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    }
+    .event-card.blocked { background: #fef2f2; border-color: #fecaca; }
+    .event-card.deduped { background: #f8fafc; opacity: 0.78; }
+    .event-card.settled { background: #f0fdf4; border-color: #bbf7d0; }
+    .toast {
+      margin-top: 12px; padding: 10px 12px; border-radius: 8px; font-size: 12.5px;
+      background: var(--subtle); border: 1px solid var(--border);
+    }
+    .footer { margin-top: 18px; font-size: 12px; color: var(--soft); text-align: center; }
+    @media (max-width: 860px) {
+      .summary-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .grid-main { grid-template-columns: 1fr; }
+      .kv-grid { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <section class="note-hero" aria-label="Prototype note">
+      <div class="note-top">
+        <span class="note-eyebrow">Prototype Note</span>
+        <span class="note-tag">Unofficial Concept for WEX by Khushboo Malik</span>
+      </div>
+      <p class="note-body">
+        I was checking out WEX's virtual card APIs and realized that adding idempotent settlement webhook deduplication plus pre-auth MCC and spend-cap variance checks would stop duplicate clearing callbacks from drifting AP ledgers. So I built this quick prototype on sample data to show how it fits right into WEX. Would love to hear what you think!
+      </p>
+    </section>
+
+    <div class="controls-bar">
+      <div class="title-block">
+        <h1>Virtual Card Webhook Idempotency &amp; Spend-Cap Guard</h1>
+        <p>Single-use VCN MCC enforcement, monotonic state ranking, and AP invoice tie-out</p>
+      </div>
+      <div class="controls-right">
+        <div class="seg-group" role="tablist" aria-label="Consumer mode">
+          <button class="seg-btn active" data-mode="guarded">Idempotent Consumer</button>
+          <button class="seg-btn" data-mode="naive">Naive Consumer</button>
+        </div>
+        <button class="btn btn-primary" id="btnDup">Inject Duplicate Webhook</button>
+        <button class="btn" id="btnOut">Inject Stale Auth Callback</button>
+      </div>
+    </div>
+
+    <div class="summary-strip" id="summaryStrip"></div>
+
+    <div class="grid-main">
+      <div class="card">
+        <div class="card-head">
+          <span>Issued Virtual Cards &amp; AP Invoices</span>
+          <span class="mono" style="font-size:11.5px;color:var(--soft)">key: wx_live_••••(sample_token_masked)</span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>VCN &amp; Supplier</th>
+                <th>Invoice Cap</th>
+                <th>Ledger Posted</th>
+                <th>Status</th>
+              </tr>
+            </thead>
+            <tbody id="vcnRows"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <span>Webhook State &amp; Policy Trace</span>
+          <span class="mono" style="font-size:11.5px;color:var(--soft)" id="traceHeader"></span>
+        </div>
+        <div class="trace-body" id="traceBody"></div>
+      </div>
+    </div>
+
+    <div class="footer">
+      Unofficial concept by Khushboo Malik for WEX · Synthetic AP virtual card data &amp; masked credentials (<span class="mono">wx_live_••••(sample_token_masked)</span>)
+    </div>
+  </div>
+
+  <script>
+    const CARDS = [
+      {
+        id: 'vcn_8841',
+        maskedPan: '4815 •••• •••• 8841',
+        supplier: 'Apex Fleet Tires',
+        invoiceId: 'INV-2026-4410',
+        allowedMcc: '5532 (Auto Tires)',
+        capUsd: 2400,
+        events: [
+          { eid: 'evt_901', type: 'AUTH_APPROVED', rank: 1, mcc: '5532', amount: 2400, note: 'Exact match on cap and MCC 5532' },
+          { eid: 'evt_902', type: 'CLEARING_SETTLED', rank: 2, mcc: '5532', amount: 2385, note: 'Final freight-adjusted settlement' }
+        ]
+      },
+      {
+        id: 'vcn_8842',
+        maskedPan: '4815 •••• •••• 8842',
+        supplier: 'NorthStar Logistics',
+        invoiceId: 'INV-2026-4418',
+        allowedMcc: '4215 (Courier/Freight)',
+        capUsd: 1850,
+        events: [
+          { eid: 'evt_911', type: 'AUTH_APPROVED', rank: 1, mcc: '4215', amount: 1850, note: 'Single-use card authorized' },
+          { eid: 'evt_912', type: 'CLEARING_SETTLED', rank: 2, mcc: '4215', amount: 1850, note: 'Settled against INV-2026-4418' },
+          { eid: 'evt_912', type: 'CLEARING_SETTLED', rank: 2, mcc: '4215', amount: 1850, note: 'Gateway retry after 504 timeout', isReplay: true }
+        ]
+      },
+      {
+        id: 'vcn_8843',
+        maskedPan: '4815 •••• •••• 8843',
+        supplier: 'Metro Fuel Depot',
+        invoiceId: 'INV-2026-4422',
+        allowedMcc: '5542 (Automated Fuel)',
+        capUsd: 950,
+        events: [
+          { eid: 'evt_921', type: 'AUTH_ATTEMPT', rank: 0, mcc: '5812 (Dining)', amount: 180, note: 'Blocked: MCC 5812 outside fuel policy', blocked: true },
+          { eid: 'evt_922', type: 'AUTH_APPROVED', rank: 1, mcc: '5542', amount: 940, note: 'Valid pump terminal auth' },
+          { eid: 'evt_923', type: 'CLEARING_SETTLED', rank: 2, mcc: '5542', amount: 940, note: 'Matched to fleet fuel log' }
+        ]
+      },
+      {
+        id: 'vcn_8844',
+        maskedPan: '4815 •••• •••• 8844',
+        supplier: 'CloudParts Supply',
+        invoiceId: 'INV-2026-4430',
+        allowedMcc: '5085 (Industrial Supply)',
+        capUsd: 3100,
+        events: [
+          { eid: 'evt_931', type: 'CLEARING_SETTLED', rank: 2, mcc: '5085', amount: 3050, note: 'Settled $50 under cap' },
+          { eid: 'evt_930', type: 'AUTH_PENDING', rank: 1, mcc: '5085', amount: 3100, note: 'Delayed auth webhook arrived after clearing', outOfOrder: true }
+        ]
+      }
+    ];
+
+    let mode = 'guarded';
+    let selectedId = 'vcn_8842';
+    let extraDupes = 0;
+    let extraStale = 0;
+
+    function evaluateCard(c) {
+      const seen = new Set();
+      let maxRank = -1;
+      let posted = 0;
+      let status = 'PENDING';
+      const trace = [];
+
+      const allEvents = [...c.events];
+      if (c.id === selectedId) {
+        for (let i = 0; i < extraDupes; i++) {
+          allEvents.push({ eid: c.events[c.events.length - 1].eid, type: 'CLEARING_SETTLED', rank: 2, mcc: c.allowedMcc.slice(0, 4), amount: c.capUsd, note: 'Injected duplicate webhook delivery #' + (i + 1), isReplay: true });
+        }
+        for (let i = 0; i < extraStale; i++) {
+          allEvents.push({ eid: 'evt_stale_' + (i + 1), type: 'AUTH_PENDING', rank: 1, mcc: c.allowedMcc.slice(0, 4), amount: c.capUsd, note: 'Injected out-of-order AUTH_PENDING after CLEARING', outOfOrder: true });
+        }
+      }
+
+      for (const ev of allEvents) {
+        const key = `${c.id}:${ev.eid}:${ev.type}`;
+        if (ev.blocked) {
+          trace.push({ ...ev, verdict: mode === 'guarded' ? 'BLOCKED (MCC)' : 'FLAGGED LATE', cls: 'blocked' });
+          continue;
+        }
+        if (mode === 'guarded') {
+          if (seen.has(key)) {
+            trace.push({ ...ev, verdict: 'DEDUPED (0 post)', cls: 'deduped' });
+            continue;
+          }
+          if (ev.rank < maxRank) {
+            trace.push({ ...ev, verdict: 'IGNORED (stale rank)', cls: 'deduped' });
+            continue;
+          }
+          seen.add(key);
+          maxRank = ev.rank;
+          if (ev.type === 'CLEARING_SETTLED') {
+            posted = ev.amount;
+            status = 'SETTLED';
+          }
+          trace.push({ ...ev, verdict: ev.type === 'CLEARING_SETTLED' ? `POSTED $${ev.amount}` : 'RECORDED', cls: 'settled' });
+        } else {
+          if (ev.type === 'CLEARING_SETTLED') {
+            posted += ev.amount;
+            status = 'SETTLED';
+            trace.push({ ...ev, verdict: `POSTED +$${ev.amount}`, cls: ev.isReplay ? 'blocked' : 'settled' });
+          } else if (ev.outOfOrder) {
+            status = 'AUTH_PENDING (DRIFT)';
+            trace.push({ ...ev, verdict: 'OVERWROTE STATUS', cls: 'blocked' });
+          } else {
+            trace.push({ ...ev, verdict: 'RECORDED', cls: 'settled' });
+          }
+        }
+      }
+      const expected = c.events.find(e => e.type === 'CLEARING_SETTLED')?.amount || 0;
+      const variance = posted - expected;
+      return { posted, expected, variance, status, trace };
+    }
+
+    function render() {
+      const results = CARDS.map(c => ({ card: c, res: evaluateCard(c) }));
+      const totalExpected = results.reduce((s, x) => s + x.res.expected, 0);
+      const totalPosted = results.reduce((s, x) => s + x.res.posted, 0);
+      const totalDrift = totalPosted - totalExpected;
+      const staleOverwrites = results.filter(x => x.res.status.includes('DRIFT')).length;
+
+      document.getElementById('summaryStrip').innerHTML = `
+        <div class="metric-card">
+          <div class="metric-label">Expected AP Clearing</div>
+          <div class="metric-val">$${totalExpected.toLocaleString()} <span class="pill pill-info">${CARDS.length} VCNs</span></div>
+        </div>
+        <div class="metric-card">
+          <div class="metric-label">Ledger Posted</div>
+          <div class="metric-val">$${totalPosted.toLocaleString()} <span class="pill ${totalDrift === 0 ? 'pill-ok' : 'pill-bad'}">${totalDrift === 0 ? 'Zero Drift' : '+$' + totalDrift.toLocaleString() + ' Double'}</span></div>
+        </div>
+        <div class="metric-card">
+          <div class="metric-label">State Regressions</div>
+          <div class="metric-val">${staleOverwrites} <span class="pill ${staleOverwrites === 0 ? 'pill-ok' : 'pill-warn'}">${staleOverwrites === 0 ? 'Rank Guarded' : 'Overwritten'}</span></div>
+        </div>
+        <div class="metric-card">
+          <div class="metric-label">MCC Policy Blocks</div>
+          <div class="metric-val">1 <span class="pill pill-ok">Pre-Auth Blocked</span></div>
+        </div>
+      `;
+
+      document.getElementById('vcnRows').innerHTML = results.map(({ card, res }) => {
+        const statusCls = res.variance > 0 || res.status.includes('DRIFT') ? 'pill-bad' : 'pill-ok';
+        return `
+          <tr class="vcn-row ${card.id === selectedId ? 'selected' : ''}" data-id="${card.id}">
+            <td><strong>${card.supplier}</strong><br><span class="mono" style="font-size:11.5px;color:var(--soft)">${card.maskedPan} · ${card.invoiceId}</span></td>
+            <td>$${card.capUsd.toLocaleString()}</td>
+            <td><strong>$${res.posted.toLocaleString()}</strong></td>
+            <td><span class="pill ${statusCls}">${res.variance > 0 ? 'DOUBLE +$' + res.variance : res.status}</span></td>
+          </tr>
+        `;
+      }).join('');
+
+      document.querySelectorAll('.vcn-row').forEach(tr => {
+        tr.onclick = () => { selectedId = tr.dataset.id; render(); };
+      });
+
+      const active = results.find(x => x.card.id === selectedId);
+      document.getElementById('traceHeader').textContent = `${active.card.id} · ${active.card.invoiceId}`;
+      document.getElementById('traceBody').innerHTML = `
+        <div class="kv-grid">
+          <div class="kv-box"><div class="kv-k">Allowed MCC Policy</div><div class="kv-v">${active.card.allowedMcc}</div></div>
+          <div class="kv-box"><div class="kv-k">Idempotency Key Shape</div><div class="kv-v mono">${active.card.id}:&lt;event_id&gt;:&lt;type&gt;</div></div>
+        </div>
+        <div class="event-list">
+          ${active.res.trace.map(ev => `
+            <div class="event-card ${ev.cls}">
+              <div>
+                <div style="font-weight:600;font-size:12.5px">${ev.type} <span class="mono" style="color:var(--soft)">(${ev.eid} · rank ${ev.rank})</span></div>
+                <div style="font-size:12px;color:var(--muted)">MCC ${ev.mcc} · $${ev.amount} · ${ev.note}</div>
+              </div>
+              <span class="pill ${ev.cls === 'blocked' ? 'pill-bad' : (ev.cls === 'deduped' ? 'pill-warn' : 'pill-ok')}">${ev.verdict}</span>
+            </div>
+          `).join('')}
+        </div>
+        <div class="toast">
+          ${mode === 'guarded'
+            ? `Composite key <strong>(vcn_id, event_id, type)</strong> + monotonic status rank kept <strong>${active.card.invoiceId}</strong> reconciled at <strong>$${active.res.posted.toLocaleString()}</strong>.`
+            : `Naive handler double-booked duplicate clearing callbacks or let delayed AUTH events regress terminal SETTLED status.`}
+        </div>
+      `;
+    }
+
+    document.querySelectorAll('.seg-btn').forEach(b => {
+      b.onclick = () => {
+        document.querySelectorAll('.seg-btn').forEach(x => x.classList.remove('active'));
+        b.classList.add('active');
+        mode = b.dataset.mode;
+        render();
+      };
+    });
+    document.getElementById('btnDup').onclick = () => { extraDupes += 1; render(); };
+    document.getElementById('btnOut').onclick = () => { extraStale += 1; render(); };
+    render();
+  </script>
+</body>
+</html>
